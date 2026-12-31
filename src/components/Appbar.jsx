@@ -38,7 +38,8 @@ import { useTranslate, formatDateAndTime } from "../utils/translate";
 import UserProfileModal from "../components/UserProfileModal";
 import wifiService from "../services/wifiService";
 import notificationService from "../services/notificationService";
-
+import { listContracts } from "../services/contractService";
+import { listTenantRoomDetails } from "../services/tenantRoomDetailService";
 function safeRoleText(role, fallback = "staff") {
   if (!role) return fallback;
   if (typeof role === "object") return role.name || role.title || fallback;
@@ -256,7 +257,7 @@ const css = `
 .ab-center { display: flex; align-items: center; gap: 8px; flex: 1; justify-content: center; min-width: 0; }
 .ab-right { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
 
-/* Search box + dropdown */
+/* Search box + dropdown (Fixed & Clean) */
 .ab-search-wrap {
   position: relative;
   flex: 1;
@@ -268,28 +269,73 @@ const css = `
   display: flex;
   align-items: center;
 }
-.ab-search-ico { position: absolute; left: 11px; color: var(--muted); pointer-events: none; }
+.ab-search-ico {
+  position: absolute;
+  left: 12px;
+  color: var(--muted);
+  pointer-events: none;
+  z-index: 2;
+}
 .ab-search input {
-  width: 100%; height: 36px; padding: 0 56px 0 34px;
-  border: 1px solid var(--line); border-radius: 11px;
-  background: var(--fill); color: var(--ink);
-  font: inherit; font-size: 12.5px; outline: none;
+  width: 100%;
+  height: 36px;
+  padding: 0 58px 0 36px !important;
+  margin: 0 !important;
+  border: 1px solid var(--line) !important;
+  border-radius: 10px !important;
+  background: var(--fill) !important;
+  color: var(--ink) !important;
+  font: inherit;
+  font-size: 12.5px !important;
+  line-height: 36px !important;
+  outline: none !important;
+  box-shadow: none !important;
   transition: border-color .15s, background .15s, box-shadow .15s;
 }
-.ab-search input::placeholder { color: var(--muted); }
+.ab-search input::placeholder {
+  color: var(--muted);
+  opacity: 0.9;
+}
 .ab-search input:focus {
-  border-color: var(--teal); background: var(--pop);
-  box-shadow: 0 0 0 3px var(--teal-soft);
+  border-color: var(--teal) !important;
+  background: var(--pop) !important;
+  box-shadow: 0 0 0 3px var(--teal-soft) !important;
 }
 .ab-search-kbd {
-  position: absolute; right: 8px; padding: 2px 6px; border-radius: 6px;
-  font-size: 10px; font-weight: 600; color: var(--muted);
-  background: var(--pop); border: 1px solid var(--line); pointer-events: none;
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 5px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 18px;
+  color: var(--muted);
+  background: var(--pop);
+  border: 1px solid var(--line);
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
 }
 .ab-search-clear {
-  position: absolute; right: 8px; width: 22px; height: 22px; border: 0;
-  border-radius: 6px; background: var(--fill-h); color: var(--muted);
-  display: grid; place-items: center; cursor: pointer; padding: 0;
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--fill-h);
+  color: var(--muted);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  padding: 0;
 }
 .ab-search-clear:hover { color: var(--ink); }
 
@@ -652,7 +698,7 @@ const css = `
 }
 @media (max-width: 1024px) {
   .ab-search-kbd { display: none; }
-  .ab-search input { padding-right: 30px; }
+  .ab-search input { padding-right: 30px !important; }
 }
 @media (max-width: 860px) {
   .ab { padding: 0 12px; gap: 8px; }
@@ -695,6 +741,7 @@ export default function Appbar({
 
   const hasExternalNotifs =
     Array.isArray(notifications) && notifications.length > 0;
+  const hasExternalSearch = typeof onSearch === "function";
   const fallbackUserLabel = p.defaultUser || "User";
   const fallbackRoleLabel = p.defaultRole || "staff";
 
@@ -715,6 +762,10 @@ export default function Appbar({
     typeof navigator !== "undefined" ? navigator.onLine : true,
   );
   const [apiOnline, setApiOnline] = useState(true);
+
+  // Auto-search state using contractService
+  const [autoResults, setAutoResults] = useState([]);
+  const [autoSearching, setAutoSearching] = useState(false);
 
   // Real notifications state from notificationService
   const [apiNotifs, setApiNotifs] = useState([]);
@@ -745,6 +796,9 @@ export default function Appbar({
   const searchRef = useRef(null);
 
   const query = searchQuery !== undefined ? searchQuery : localSearch;
+  const effectiveSearchResults = hasExternalSearch
+    ? searchResults
+    : autoResults;
   const effectiveApiOnline =
     apiOnlineProp !== undefined ? apiOnlineProp : apiOnline;
 
@@ -779,6 +833,108 @@ export default function Appbar({
     [isEn],
   );
   const actionsList = quickActions || defaultQuickActions;
+
+  // Auto-search contracts from contractService
+  // Auto-search tenant room details from tenantRoomDetailService
+  useEffect(() => {
+    if (hasExternalSearch) return undefined;
+
+    const trimmed = query.trim();
+    if (!trimmed) {
+      setAutoResults([]);
+      setAutoSearching(false);
+      return undefined;
+    }
+
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      setAutoSearching(true);
+      try {
+        const res = await listTenantRoomDetails({ search: trimmed });
+        const rawList = Array.isArray(res?.data)
+          ? res.data
+          : Array.isArray(res)
+            ? res
+            : [];
+
+        const q = trimmed.toLowerCase();
+        const filtered = rawList.filter((item) => {
+          const text = [
+            item.room_number,
+            item.room_name,
+            item.name_kh,
+            item.name_en,
+            item.full_name,
+            item.tenant_name,
+            item.phone,
+            item.phone_number,
+            item.invoice_number,
+            item.floor,
+            item.building,
+          ]
+            .filter(Boolean)
+            .join(" ")
+            .toLowerCase();
+          return text.includes(q);
+        });
+
+        if (!cancelled) {
+          setAutoResults(
+            filtered.slice(0, 10).map((item) => {
+              const tenantName =
+                item.name_kh ||
+                item.name_en ||
+                item.full_name ||
+                item.tenant_name ||
+                "-";
+              const roomNo = item.room_number || item.room_name || "";
+              const roomLabel = roomNo
+                ? isEn
+                  ? `Room ${roomNo}`
+                  : `បន្ទប់ ${roomNo}`
+                : "";
+              const phone = item.phone || item.phone_number || "";
+              const price =
+                item.price != null
+                  ? `$${item.price}`
+                  : item.rent_price != null
+                    ? `$${item.rent_price}`
+                    : "";
+              const status = item.payment_status || item.status || "";
+
+              const subParts = [phone, price, status].filter(Boolean);
+
+              return {
+                id:
+                  item.id ?? item.contract_id ?? item.room_id ?? item.tenant_id,
+                title: `${tenantName}${roomLabel ? ` • ${roomLabel}` : ""}`,
+                subtitle:
+                  subParts.length > 0
+                    ? subParts.join(" • ")
+                    : isEn
+                      ? "Tenant & Room Detail"
+                      : "ព័ត៌មានអ្នកជួល និងបន្ទប់",
+                to: item.tenant_id
+                  ? `/tenants`
+                  : item.room_id
+                    ? `/rooms`
+                    : "/contracts",
+              };
+            }),
+          );
+        }
+      } catch {
+        if (!cancelled) setAutoResults([]);
+      } finally {
+        if (!cancelled) setAutoSearching(false);
+      }
+    }, 300);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [query, hasExternalSearch, isEn]);
 
   // Fetch real alerts from notificationService
   const fetchNotifications = async () => {
@@ -1250,8 +1406,12 @@ export default function Appbar({
 
           {searchOpen && query.trim().length > 0 && (
             <div className="ab-pop ab-search-menu" role="listbox">
-              {searchResults.length > 0 ? (
-                searchResults.map((res, idx) => (
+              {autoSearching && effectiveSearchResults.length === 0 ? (
+                <div className="ab-search-empty">
+                  {isEn ? "Searching..." : "កំពុងស្វែងរក..."}
+                </div>
+              ) : effectiveSearchResults.length > 0 ? (
+                effectiveSearchResults.map((res, idx) => (
                   <button
                     key={res.id ?? idx}
                     type="button"
